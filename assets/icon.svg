@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">X media bot: a tag with a save arrow</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#1e3a8a"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#sky)"/>
+
+  <!-- Tag, with a hole for the string -->
+  <path fill="#fff" fill-rule="evenodd"
+        d="M218 112h76a32 32 0 0 1 23 10l48 50a32 32 0 0 1 9 22v204a32 32 0 0 1-32 32H170a32 32 0 0 1-32-32V194a32 32 0 0 1 9-22l48-50a32 32 0 0 1 23-10Z
+           M256 138a25 25 0 1 0 0 50a25 25 0 1 0 0-50Z"/>
+
+  <!-- String, through the hole and over the front -->
+  <path d="M256 163C250 100 290 58 356 82" fill="none" stroke="#fbbf24" stroke-width="16" stroke-linecap="round"/>
+
+  <!-- Save arrow -->
+  <g fill="none" stroke="#1e3a8a" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 230v104M208 290l48 48l48-48"/>
+    <path d="M196 384h120"/>
+  </g>
+</svg>
