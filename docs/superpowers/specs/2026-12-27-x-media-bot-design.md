@@ -1,0 +1,39 @@
+# X media bot: design
+
+**Intent:** send a Telegram bot an X link and have the post's media saved in full
+resolution to the places you chose, with tags deciding the folder. Personal use.
+Saving to several places and tags matter most.
+
+## Decided with the user
+- Media lookup goes through public relays, no X account. Private posts are out of scope.
+- Images and videos each have their own set of destinations: Nextcloud, Telegram, local folder.
+- Telegram copies are sent quick (compressed) or as a file.
+- Videos sent to Telegram have a third choice: reply with a vxtwitter or d.fixupx link instead
+  of uploading. Which one is picked in `/settings`. Other destinations are unaffected.
+- A tag sent with the link picks the folder. Typos and initials work. Unclear or new
+  tags get buttons, never a guess.
+- File name `@{user-id}-{status-id}`, user-id being the handle.
+- Settings are changed with buttons in the chat; secrets are environment variables.
+- One small Python container for Docker and Podman. Only allowed Telegram accounts are answered.
+
+## Approaches considered
+- **FxTwitter with VxTwitter as backup (picked):** no account; a third party sees the links.
+- **gallery-dl with X cookies:** can see more posts, but puts an X account at risk.
+- **X's embed endpoint (as TwiGram does):** refuses requests since December 2026.
+- Settings as a Telegram Mini App or web page: needs a public HTTPS address.
+
+## Builder's calls
+- FixupX links are accepted, but it has no API of its own: it is FxTwitter.
+- GIFs follow the video settings (X serves them as MP4).
+- Several files in one post get `-1`, `-2`…
+- A post without media falls back to the media of the post it quotes, named after that post.
+- Tag folders are inside the usual folder, unless `NEXTCLOUD_TAGS_FOLDER` says otherwise.
+- A tag asks for a folder. If a kind of media only goes to Telegram, a tagged post is
+  also saved to Nextcloud, or to the local folder when Nextcloud is not set up.
+- Matching ignores case, accents and Turkish dotted/dotless i. Numbers must match exactly.
+- One failing destination never stops the others; the reply says what happened to each.
+- Files over Telegram's limit are answered with the direct link.
+- Media is only fetched from `twimg.com`, whatever a relay returns.
+
+## Later
+Pixiv: `relay.py` returns a site-neutral `Post`; a Pixiv source would return the same.

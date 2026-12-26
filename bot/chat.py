@@ -1,0 +1,258 @@
+"""What the user sees in the chat: links, tag questions, settings."""
+
+import asyncio
+import hashlib
+import logging
+import secrets
+from html import escape
+
+import aiohttp
+from aiogram import BaseMiddleware, Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message)
+
+from .links import parse
+from .naming import safe_folder
+from .pipeline import NAMES, Report, downloader, save_post
+from .relay import PostNotFound, RelayDown, fetch_post
+from .settings import DESTINATIONS, MODES, Store
+from .tags import key, match
+from .telegram_out import TelegramChat
+
+COMMANDS = [
+    BotCommand(command="settings", description="Choose where images and videos go"),
+    BotCommand(command="tags", description="See and remove tags"),
+    BotCommand(command="addtag", description="Add a tag: /addtag fatih terim"),
+    BotCommand(command="help", description="How this works"),
+]
+HELP = (
+    "Send me an X link and I'll save its images and videos.\n\n"
+    "Add a tag to pick the folder, for example:\n"
+    "<code>https://x.com/nasa/status/123 fatih terim</code>\n"
+    "Small typos and initials (<code>ft</code>) work too.\n\n"
+    "/settings: where images and videos go\n"
+    "/tags: your tags\n"
+    "/addtag name: add a tag"
+)
+MODE_NAMES = {"quick": "Quick", "file": "File", "vxtwitter": "vxtwitter link", "fixupx": "d.fixupx link"}
+
+log = logging.getLogger(__name__)
+
+
+def button(text: str, data: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=data)
+
+
+def tag_code(tag: str) -> str:
+    return hashlib.sha256(key(tag).encode()).hexdigest()[:16]
+
+
+class OnlyAllowed(BaseMiddleware):
+    def __init__(self, allowed: frozenset[int]):
+        self.allowed = allowed
+
+    async def __call__(self, handler, event, data):
+        user = event.from_user
+        if user and user.id in self.allowed:
+            return await handler(event, data)
+        if user and not self.allowed and isinstance(event, Message):
+            await event.answer("Almost there. Put this in the bot's .env file and restart it:\n"
+                               f"<code>ALLOWED_USER_IDS={user.id}</code>")
+        return None
+
+
+class Chat:
+    def __init__(self, session: aiohttp.ClientSession, store: Store, folders: dict, limit: int,
+                 allowed: frozenset[int]):
+        self.session, self.store, self.folders, self.limit = session, store, folders, limit
+        self.waiting: dict[str, tuple[Message, list[str], str, list[str]]] = {}
+        self.slots = asyncio.Semaphore(2)
+
+        self.router = router = Router()
+        router.message.outer_middleware(OnlyAllowed(allowed))
+        router.callback_query.outer_middleware(OnlyAllowed(allowed))
+        router.message.register(self.help, CommandStart())
+        router.message.register(self.help, Command("help"))
+        router.message.register(self.settings, Command("settings"))
+        router.message.register(self.tags, Command("tags"))
+        router.message.register(self.add_tag, Command("addtag"))
+        router.message.register(self.link)
+        router.callback_query.register(self.toggle, F.data.startswith("to:"))
+        router.callback_query.register(self.set_mode, F.data.startswith("mode:"))
+        router.callback_query.register(self.tag_button, F.data.startswith("tag:"))
+        router.callback_query.register(self.answer_tag, F.data.startswith("ask:"))
+        router.callback_query.register(self.nothing)
+
+    async def help(self, message: Message) -> None:
+        await message.answer(HELP)
+
+    async def nothing(self, query: CallbackQuery) -> None:
+        await query.answer()
+
+    # Links
+
+    async def link(self, message: Message, bot: Bot) -> None:
+        ids, text = parse(message.text or message.caption or "")
+        for entity in message.entities or message.caption_entities or []:
+            if entity.url:
+                ids += [i for i in parse(entity.url)[0] if i not in ids]
+        if not ids:
+            await message.answer("Send me an X link, with a tag if you like. /help shows how.")
+            return
+        if message.forward_origin:
+            text = ""  # someone else's words, not a tag
+        if not text:
+            await self.save(bot, message, ids, None)
+            return
+        found = match(text, self.store.tags)
+        if found.tag:
+            await self.save(bot, message, ids, found.tag)
+            return
+        await self.ask_tag(message, ids, text, found.suggestions[:4])
+
+    async def ask_tag(self, message: Message, ids: list[str], text: str, suggestions: list[str]) -> None:
+        token = secrets.token_hex(4)
+        self.waiting[token] = (message, ids, text, suggestions)
+        while len(self.waiting) > 100:
+            del self.waiting[next(iter(self.waiting))]
+        rows = [[button(f"🏷 {tag}", f"ask:{token}:{n}")] for n, tag in enumerate(suggestions)]
+        name = safe_folder(text.lstrip("#"))
+        if key(name):
+            rows.append([button(f"➕ New tag: {name}", f"ask:{token}:new")])
+        rows.append([button("Usual folder", f"ask:{token}:usual"), button("Cancel", f"ask:{token}:cancel")])
+        await message.reply(f"I don't know the tag “{escape(text[:200])}”. Where should this go?",
+                            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+    async def answer_tag(self, query: CallbackQuery, bot: Bot) -> None:
+        _, token, choice = query.data.split(":")
+        await query.answer()
+        waiting = self.waiting.pop(token, None)
+        if not waiting:
+            await query.message.edit_text("This question has expired. Please send the link again.")
+            return
+        message, ids, text, suggestions = waiting
+        if choice == "cancel":
+            await query.message.edit_text("Cancelled.")
+            return
+        if choice == "new":
+            tag = self.store.add_tag(text)
+        else:
+            tag = None if choice == "usual" else suggestions[int(choice)]
+        await query.message.edit_text(f"🏷 {escape(tag)}" if tag else "Usual folder")
+        await self.save(bot, message, ids, tag)
+
+    async def save(self, bot: Bot, message: Message, ids: list[str], tag: str | None) -> None:
+        for status_id in ids:
+            status = await message.reply("⏳ Saving…")
+            try:
+                async with self.slots:
+                    text = await self.save_one(bot, message, status_id, tag)
+            except Exception:
+                log.exception("saving %s failed", status_id)
+                text = "⚠️ Something went wrong. The bot's log has the details."
+            try:
+                if text:
+                    await status.edit_text(text)
+                else:
+                    await status.delete()
+            except TelegramAPIError as error:
+                log.warning("could not update the status message: %s", error)
+
+    async def save_one(self, bot: Bot, message: Message, status_id: str, tag: str | None) -> str:
+        """Save one post and return what to tell the user; empty if the files speak for themselves."""
+        try:
+            post = await fetch_post(self.session, status_id)
+        except PostNotFound:
+            return "⚠️ I can't find this post. It may be deleted or private."
+        except RelayDown:
+            return "⚠️ FxTwitter and VxTwitter are both not answering. Please try again later."
+        if not post.media:
+            return "This post has no images or videos."
+        telegram = TelegramChat(bot, message.chat.id, message.message_id, self.limit)
+        report = await save_post(post, tag, self.store, self.folders, telegram, downloader(self.session))
+        return self.describe(report)
+
+    @staticmethod
+    def describe(report: Report) -> str:
+        lines = [
+            f"✅ {count} {'file' if count == 1 else 'files'} → {NAMES[place]}: {escape(folder)}"
+            for (place, folder), count in report.saved.items() if place != "telegram"
+        ]
+        return "\n".join(lines + [f"⚠️ {escape(error)}" for error in report.errors])
+
+    # Settings
+
+    def settings_menu(self) -> InlineKeyboardMarkup:
+        def mark(on: bool, name: str) -> str:
+            return f"✅ {name}" if on else name
+
+        rows = []
+        for kind, title in (("image", "🖼 Images go to"), ("video", "🎬 Videos and GIFs go to")):
+            chosen = self.store.destinations(kind)
+            rows.append([button(title, "title")])
+            rows.append([button(mark(d in chosen, NAMES[d]), f"to:{kind}:{d}") for d in DESTINATIONS])
+        for kind, title in (("image", "🖼 Images in Telegram"), ("video", "🎬 Videos in Telegram")):
+            modes = [button(mark(m == self.store.mode(kind), MODE_NAMES[m]), f"mode:{kind}:{m}") for m in MODES[kind]]
+            rows.append([button(title, "title")])
+            rows += [modes[n:n + 2] for n in range(0, len(modes), 2)]
+        rows.append([button(f"🏷 Tags ({len(self.store.tags)})", "tag:list")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def settings(self, message: Message) -> None:
+        await message.answer("<b>Settings</b>\nTap to change. Several places can be on at once.",
+                             reply_markup=self.settings_menu())
+
+    async def toggle(self, query: CallbackQuery) -> None:
+        _, kind, place = query.data.split(":")
+        usable = place == "telegram" or place in self.folders
+        if not usable and place not in self.store.destinations(kind):
+            await query.answer(f"{NAMES[place]} is not set up on the server. See the README.", show_alert=True)
+        elif not self.store.toggle(kind, place):
+            await query.answer("At least one place has to stay on.", show_alert=True)
+        else:
+            await query.answer()
+            await query.message.edit_reply_markup(reply_markup=self.settings_menu())
+
+    async def set_mode(self, query: CallbackQuery) -> None:
+        _, kind, mode = query.data.split(":")
+        await query.answer()
+        if self.store.mode(kind) != mode:
+            self.store.set_mode(kind, mode)
+            await query.message.edit_reply_markup(reply_markup=self.settings_menu())
+
+    # Tags
+
+    def tag_list(self) -> tuple[str, InlineKeyboardMarkup | None]:
+        tags = sorted(self.store.tags, key=key)
+        if not tags:
+            return "You have no tags yet. Add one with <code>/addtag fatih terim</code>", None
+        rows = [[button(f"🏷 {tag}", f"tag:ask:{tag_code(tag)}")] for tag in tags[:90]]
+        return "<b>Tags</b>\nTap one to remove it.", InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def tags(self, message: Message) -> None:
+        text, menu = self.tag_list()
+        await message.answer(text, reply_markup=menu)
+
+    async def add_tag(self, message: Message, command: CommandObject) -> None:
+        try:
+            tag = self.store.add_tag(command.args or "")
+        except ValueError:
+            await message.answer("Write the tag after the command: <code>/addtag fatih terim</code>")
+            return
+        await message.answer(f"🏷 {escape(tag)} is ready.")
+
+    async def tag_button(self, query: CallbackQuery) -> None:
+        action, _, code = query.data.removeprefix("tag:").partition(":")
+        tag = next((t for t in self.store.tags if tag_code(t) == code), None)
+        await query.answer()
+        if action == "ask" and tag:
+            await query.message.edit_text(
+                f"Remove the tag “{escape(tag)}”? Files already saved stay where they are.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [button("Remove", f"tag:remove:{code}"), button("Keep", "tag:list")]]))
+            return
+        if action == "remove" and tag:
+            self.store.remove_tag(tag)
+        text, menu = self.tag_list()
+        await query.message.edit_text(text, reply_markup=menu)

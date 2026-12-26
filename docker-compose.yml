@@ -1,0 +1,14 @@
+services:
+  bot:
+    build: .
+    image: x-media-bot
+    restart: unless-stopped
+    env_file: .env
+    # The user that owns ./data and ./downloads on this machine (see `id -u` and `id -g`).
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      # Remove this line and the ./downloads line below to turn the local folder off.
+      LOCAL_FOLDER: /downloads
+    volumes:
+      - ./data:/data
+      - ./downloads:/downloads

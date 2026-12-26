@@ -1,0 +1,202 @@
+import asyncio
+import json
+from contextlib import asynccontextmanager
+
+import pytest
+from aiohttp import web
+
+from bot import chat
+from bot.__main__ import run
+from bot.config import Config
+from bot.relay import Media, Post, PostNotFound
+from fake_telegram import FakeTelegram
+
+IMAGE = Media("image", ("https://pbs.twimg.com/1",), "jpg", 1)
+VIDEO = Media("video", ("https://video.twimg.com/2",), "mp4", 2, width=4, height=2, duration=3)
+GIF = Media("video", ("https://video.twimg.com/3",), "mp4", 1, gif=True)
+LINK = "https://x.com/nasa/status/77"
+
+
+class Bot(FakeTelegram):
+    async def until(self, check):
+        for _ in range(300):
+            if check():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(self.calls)
+
+    async def reply(self, text):
+        await self.until(lambda: any(text in f.get("text", "") for f in self.named("sendMessage", "editMessageText")))
+
+
+@pytest.fixture
+def play(tmp_path, monkeypatch):
+    def go(scenario, media=(IMAGE, VIDEO), sizes=None, **env):
+        async def fetch_post(session, status_id):
+            if status_id == "404":
+                raise PostNotFound
+            return Post("nasa", status_id, list(media))
+
+        async def fetch(item, path, max_bytes=None):
+            with path.open("wb") as file:
+                file.truncate((sizes or {}).get(item.position, 10))
+
+        monkeypatch.setattr(chat, "fetch_post", fetch_post)
+        monkeypatch.setattr(chat, "downloader", lambda session: fetch)
+
+        async def main():
+            telegram = Bot()
+            runner = web.AppRunner(telegram.app())
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            config = Config.from_env({"TELEGRAM_BOT_TOKEN": "1:abc", "ALLOWED_USER_IDS": "5",
+                                      "DATA_FOLDER": str(tmp_path / "data"), "LOCAL_FOLDER": str(tmp_path / "out"),
+                                      "TELEGRAM_API_URL": f"http://127.0.0.1:{port}"} | env)
+            task = asyncio.create_task(run(config))
+            try:
+                await telegram.until(lambda: telegram.named("setMyCommands") or task.done())
+                await scenario(telegram)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await runner.cleanup()
+        asyncio.run(main())
+        return sorted(str(p.relative_to(tmp_path / "out")) for p in (tmp_path / "out").rglob("*") if p.is_file())
+    return go
+
+
+def test_link_saves_image_and_sends_video(play):
+    async def scenario(t):
+        t.say(LINK)
+        await t.reply("Local folder")
+        [video] = t.named("sendVideo")
+        assert video["width"] == "4" and video["supports_streaming"] == "true"
+        assert ("@nasa-77-2.mp4", 10) in video.values()
+    assert play(scenario) == ["@nasa-77-1.jpg"]
+
+
+def test_unknown_tag_becomes_a_folder_then_typos_work(play):
+    async def scenario(t):
+        t.say(f"{LINK} fatih terim")
+        await t.reply("fatih terim")
+        assert not t.named("sendVideo")
+        t.press(t.button("New tag"))
+        await t.until(lambda: t.named("sendVideo"))
+        t.say("ft https://x.com/nasa/status/78")
+        await t.until(lambda: len(t.named("sendVideo")) == 2)
+        t.say("https://x.com/nasa/status/79 fatıh trim")
+        await t.until(lambda: len(t.named("sendVideo")) == 3)
+        await asyncio.sleep(0.1)
+    files = play(scenario)
+    assert files == sorted(f"fatih terim/@nasa-{i}-{n}" for i in (77, 78, 79) for n in ("1.jpg", "2.mp4"))
+
+
+def test_usual_folder_and_cancel_buttons(play):
+    async def scenario(t):
+        t.say(f"{LINK} lovely picture")
+        await t.reply("lovely picture")
+        t.press(t.button("Usual folder"))
+        await t.until(lambda: t.named("sendVideo"))
+        t.say("https://x.com/nasa/status/78 lovely picture")
+        await t.until(lambda: len([f for f in t.named("sendMessage") if "lovely" in f["text"]]) == 2)
+        t.press(t.button("Cancel"))
+        await t.reply("Cancelled")
+    assert play(scenario) == ["@nasa-77-1.jpg"]
+
+
+def test_settings_buttons(play):
+    async def scenario(t):
+        t.say("/settings")
+        await t.until(lambda: t.named("sendMessage"))
+        t.press("to:image:telegram")
+        t.press("to:image:local")
+        t.press("mode:image:file")
+        t.press("mode:video:fixupx")
+        await t.until(lambda: len(t.named("editMessageReplyMarkup")) == 4)
+        t.press("to:video:nextcloud")
+        await t.until(lambda: any("not set up" in f.get("text", "") for f in t.named("answerCallbackQuery")))
+        t.say(LINK)
+        await t.reply("https://d.fixupx.com/nasa/status/77/video/2")
+        [document] = t.named("sendDocument")
+        assert document["disable_content_type_detection"] == "true"
+        assert not t.named("sendVideo", "sendPhoto")
+    assert play(scenario) == []
+
+
+def test_albums_and_gifs(play):
+    async def scenario(t):
+        t.press("to:image:telegram")
+        t.say(LINK)
+        await t.until(lambda: t.named("sendMediaGroup"))
+        assert [m["type"] for m in json.loads(t.named("sendMediaGroup")[0]["media"])] == ["photo", "video"]
+    play(scenario)
+
+    async def gif(t):
+        t.say(LINK)
+        await t.until(lambda: t.named("sendAnimation"))
+    play(gif, media=(GIF,))
+
+
+def test_photo_telegram_cannot_show_is_sent_as_a_file(play):
+    async def refused(t):
+        t.refuse.add("sendPhoto")
+        t.press("to:image:telegram")
+        t.say(LINK)
+        await t.until(lambda: t.named("sendDocument"))
+    play(refused, media=(IMAGE,))
+
+    async def big(t):
+        t.press("to:image:telegram")
+        t.press("to:image:local")
+        t.press("to:image:telegram")
+        t.say(LINK)
+        await t.until(lambda: t.named("sendDocument", "sendPhoto"))
+        assert t.named("sendDocument")
+    play(big, media=(IMAGE,), sizes={1: 11 * 1024 * 1024})
+
+
+def test_messages_that_cannot_be_saved(play):
+    async def scenario(t):
+        t.say("hello")
+        await t.reply("Send me")
+        t.say("https://x.com/nasa/status/404")
+        await t.reply("deleted or private")
+    play(scenario)
+
+    async def empty(t):
+        t.say(LINK)
+        await t.reply("no images or videos")
+    play(empty, media=())
+
+
+def test_strangers_are_ignored(play):
+    async def scenario(t):
+        t.say(LINK, user=9)
+        t.press("to:image:telegram", user=9)
+        t.say("hello")
+        await t.reply("Send me")
+        assert all(f["chat_id"] == "5" for f in t.named("sendMessage"))
+        assert not t.named("editMessageReplyMarkup")
+    assert play(scenario) == []
+
+
+def test_first_run_tells_you_your_id_and_nothing_else(play):
+    async def scenario(t):
+        t.say(LINK, user=9)
+        await t.reply("ALLOWED_USER_IDS=9")
+    assert play(scenario, ALLOWED_USER_IDS="") == []
+
+
+def test_tags_can_be_added_and_removed(play):
+    async def scenario(t):
+        t.say("/addtag <b>cats")
+        await t.reply("b cats")
+        t.say("/tags")
+        await t.until(lambda: any("b cats" in f.get("reply_markup", "") for f in t.named("sendMessage")))
+        t.press(t.button("b cats"))
+        await t.reply("Files already saved stay")
+        t.press(t.button("Remove"))
+        await t.reply("no tags yet")
+    play(scenario)

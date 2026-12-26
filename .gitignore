@@ -1,0 +1,11 @@
+.env
+data/
+downloads/
+__pycache__/
+.pytest_cache/
+
+# Reference code, not part of this project
+/maxurl/
+/TwiGram/
+/TwiDLBot/
+/TwitterX Media Downloader.user.js
