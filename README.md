@@ -91,3 +91,25 @@ The bot runs as `PUID:PGID` from `.env` (1000 by default). That user must own `d
 ```bash
 podman run --rm -v .:/src:ro -w /src -e PYTHONDONTWRITEBYTECODE=1 docker.io/library/python:3.14-alpine sh -c "pip install -q -r requirements.txt pytest && apk add -q ffmpeg && pytest -q -p no:cacheprovider tests"
 ```
+
+## Credits
+
+The bot relies on:
+
+- [FxTwitter](https://github.com/FxEmbed/FxEmbed) and
+  [VxTwitter](https://github.com/dylanpdx/BetterTwitFix), which look up X posts
+- [aiogram](https://github.com/aiogram/aiogram), which talks to Telegram
+- [FFmpeg](https://ffmpeg.org), which converts Pixiv animations
+
+These projects were studied while building it. None of their code is included:
+
+- [Twitter/X Media Downloader](https://greasyfork.org/en/scripts/560318-twitter-x-media-downloader) by
+  KanashiiWolf, whose file naming for X posts is used here
+- [Image Max URL](https://github.com/qsniyg/maxurl) by qsniyg, for how to get original-size images
+- [TwiGram](https://github.com/Matin-B/TwiGram) and [TwiDLBot](https://github.com/Matin-B/TwiDLBot) by Matin-B
+
+This project is not affiliated with X, Pixiv, Telegram or Nextcloud.
+
+## Licence
+
+[MIT](LICENSE)
