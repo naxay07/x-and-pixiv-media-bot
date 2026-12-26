@@ -1,28 +1,17 @@
 """Download each file of a post once and hand it to every place it belongs."""
 
-import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import aiohttp
-
 from .destinations import SaveError
+from .download import TooBig
 from .posts import Media, Post
 from .settings import LINK_MODES, Store
-from .ugoira import to_mp4
 
 NAMES = {"nextcloud": "Nextcloud", "telegram": "Telegram", "local": "Local folder"}
 FOLDERS = ("nextcloud", "local")
-HEADERS = {"User-Agent": "x-media-bot/1.0"}
-TYPES = ("image/", "video/", "application/zip")
-
-log = logging.getLogger(__name__)
-
-
-class TooBig(Exception):
-    pass
 
 
 @dataclass
@@ -42,46 +31,6 @@ class Report:
             self.errors.append(text)
 
 
-def downloader(session: aiohttp.ClientSession):
-    async def fetch(media: Media, path: Path, max_bytes: int | None = None) -> None:
-        if not media.frames:
-            await download(media, path, max_bytes)
-            return
-        archive = path.with_name("frames.zip")
-        await download(media, archive)
-        try:
-            await to_mp4(archive, media.frames, path)
-        finally:
-            archive.unlink()
-
-    async def download(media: Media, path: Path, max_bytes: int | None = None) -> None:
-        headers = HEADERS | ({"Referer": media.referer} if media.referer else {})
-        problem = "no address"
-        for url in media.urls:
-            timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
-            try:
-                async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as reply:
-                    if reply.status != 200 or not reply.content_type.startswith(TYPES):
-                        problem = f"the site answered {reply.status} ({reply.content_type})"
-                        continue
-                    if max_bytes and (reply.content_length or 0) > max_bytes:
-                        raise TooBig
-                    size = 0
-                    with path.open("wb") as file:
-                        async for chunk in reply.content.iter_chunked(1 << 18):
-                            size += len(chunk)
-                            if max_bytes and size > max_bytes:
-                                raise TooBig
-                            file.write(chunk)
-                    if size:
-                        return
-                    problem = "the site sent an empty file"
-            except (aiohttp.ClientError, TimeoutError) as error:
-                problem = repr(error)
-        raise SaveError(f"download failed: {problem}")
-    return fetch
-
-
 def link_for(post: Post, media: Media, mode: str) -> str:
     if mode == "vxtwitter":
         return f"https://vxtwitter.com/{post.author}/status/{post.id}"
@@ -89,7 +38,9 @@ def link_for(post: Post, media: Media, mode: str) -> str:
     return f"https://d.fixupx.com/{post.author}/status/{post.id}{number}"
 
 
-async def save_post(post: Post, tag: str | None, store: Store, folders: dict, telegram, fetch) -> Report:
+async def save_post(post: Post, tag: str | None, store: Store, folders: dict, telegram, fetch,
+                    progress=None) -> Report:
+    """`progress` is told which file is being fetched, and out of how many."""
     report = Report()
     modes = {kind: store.mode(kind) for kind in ("image", "video")}
     if post.site != "x" and modes["video"] in LINK_MODES:
@@ -114,6 +65,8 @@ async def save_post(post: Post, tag: str | None, store: Store, folders: dict, te
 
             name = post.file_name(media)
             item = Item(media, name, Path(temp) / name)
+            if progress:
+                await progress(media.position, len(post.media))
             try:
                 await fetch(media, item.path, telegram.limit if targets == {"telegram"} else None)
             except TooBig:

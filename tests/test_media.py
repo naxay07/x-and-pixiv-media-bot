@@ -9,7 +9,8 @@ from aiohttp import web
 from bot import relay
 from bot.config import NextcloudConfig
 from bot.destinations import LocalFolder, Nextcloud, SaveError
-from bot.pipeline import TooBig, save_post
+from bot.download import TooBig
+from bot.pipeline import save_post
 from bot.posts import Media, Post, PostNotFound
 from bot.relay import RelayDown, fetch_post, parse_fx, parse_vx
 from bot.settings import Store

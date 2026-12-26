@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import secrets
+import time
 from html import escape
 
 import aiohttp
@@ -12,10 +13,11 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message)
 
+from .download import downloader
 from .links import parse
 from .naming import safe_folder
 from .pairing import Pairing
-from .pipeline import NAMES, Report, downloader, save_post
+from .pipeline import NAMES, Report, save_post
 from .pixiv import AnimationsOff, NeedsLogin, PixivDown
 from .posts import PostNotFound
 from .relay import RelayDown
@@ -41,6 +43,7 @@ HELP = (
 )
 MODE_NAMES = {"quick": "Quick", "file": "File", "vxtwitter": "vxtwitter link", "fixupx": "d.fixupx link"}
 PAIR_SECONDS = 2  # how long a link waits for a tag sent as its own message, and the other way round
+PROGRESS_SECONDS = 3  # at least this long between updates of one status message
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +75,8 @@ class Chat:
                  allowed: frozenset[int]):
         self.session, self.store, self.folders, self.limit = session, store, folders, limit
         self.waiting: dict[str, tuple[Message, list[tuple[str, str]], str, list[str]]] = {}
-        self.slots = asyncio.Semaphore(2)
+        # Separate, so that slow Pixiv downloads never hold up X.
+        self.slots = {"x": asyncio.Semaphore(2), "pixiv": asyncio.Semaphore(2)}
         self.pairing = Pairing()
 
         self.router = router = Router()
@@ -161,11 +165,15 @@ class Chat:
         await self.save(bot, message, posts, tag)
 
     async def save(self, bot: Bot, message: Message, posts: list[tuple[str, str]], tag: str | None) -> None:
-        for site, post_id in posts:
+        await asyncio.gather(*(self.save_from(site, bot, message, posts, tag) for site in self.slots))
+
+    async def save_from(self, site: str, bot: Bot, message: Message, posts: list[tuple[str, str]],
+                        tag: str | None) -> None:
+        for post_id in [number for where, number in posts if where == site]:
             status = await message.reply("⏳ Saving…")
             try:
-                async with self.slots:
-                    text = await self.save_one(bot, message, site, post_id, tag)
+                async with self.slots[site]:
+                    text = await self.save_one(bot, message, site, post_id, tag, self.progress_on(status))
             except Exception:
                 log.exception("saving %s %s failed", site, post_id)
                 text = "⚠️ Something went wrong. The bot's log has the details."
@@ -177,7 +185,23 @@ class Chat:
             except TelegramAPIError as error:
                 log.warning("could not update the status message: %s", error)
 
-    async def save_one(self, bot: Bot, message: Message, site: str, post_id: str, tag: str | None) -> str:
+    @staticmethod
+    def progress_on(status: Message):
+        shown = float("-inf")
+
+        async def progress(number: int, total: int) -> None:
+            nonlocal shown
+            if total == 1 or time.monotonic() - shown < PROGRESS_SECONDS:
+                return
+            shown = time.monotonic()
+            try:
+                await status.edit_text(f"⏳ Saving… {number} of {total}", request_timeout=10)
+            except TelegramAPIError as error:
+                log.warning("could not show progress: %s", error)
+        return progress
+
+    async def save_one(self, bot: Bot, message: Message, site: str, post_id: str, tag: str | None,
+                       progress) -> str:
         """Save one post and return what to tell the user; empty if the files speak for themselves."""
         try:
             post = await fetch_post(self.session, site, post_id)
@@ -194,7 +218,8 @@ class Chat:
         if not post.media:
             return "This post has no images or videos."
         telegram = TelegramChat(bot, message.chat.id, message.message_id, self.limit)
-        report = await save_post(post, tag, self.store, self.folders, telegram, downloader(self.session))
+        report = await save_post(post, tag, self.store, self.folders, telegram, downloader(self.session),
+                                 progress)
         return self.describe(report)
 
     @staticmethod

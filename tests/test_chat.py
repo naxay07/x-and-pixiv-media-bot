@@ -31,17 +31,20 @@ class Bot(FakeTelegram):
 
 @pytest.fixture
 def play(tmp_path, monkeypatch):
-    def go(scenario, media=(IMAGE, VIDEO), sizes=None, **env):
+    def go(scenario, media=(IMAGE, VIDEO), sizes=None, before=None, **env):
         async def fetch_post(session, site, status_id):
             if status_id == "404":
                 raise PostNotFound
             return Post("nasa", status_id, list(media), site, "moon")
 
         async def fetch(item, path, max_bytes=None):
+            if before:
+                await before(path.name)
             with path.open("wb") as file:
                 file.truncate((sizes or {}).get(item.position, 10))
 
-        monkeypatch.setattr(chat, "PAIR_SECONDS", 0.3, raising=False)
+        monkeypatch.setattr(chat, "PAIR_SECONDS", 0.3)
+        monkeypatch.setattr(chat, "PROGRESS_SECONDS", 0, raising=False)
         monkeypatch.setattr(chat, "fetch_post", fetch_post)
         monkeypatch.setattr(chat, "downloader", lambda session: fetch)
 
@@ -278,3 +281,42 @@ def test_one_comment_goes_with_one_link(play):
         await t.until(lambda: len(t.named("sendVideo")) == 2)
         await asyncio.sleep(0.1)
     assert play(scenario) == ["@nasa-78-1.jpg", "fatih terim/@nasa-77-1.jpg", "fatih terim/@nasa-77-2.mp4"]
+
+
+def test_slow_pixiv_posts_do_not_hold_up_x(play):
+    async def slow_pixiv(name):
+        if not name.startswith("@"):
+            await asyncio.sleep(60)
+
+    async def scenario(t):
+        for n in range(4):
+            t.say(f"https://www.pixiv.net/artworks/{n}")
+        t.say(f"https://www.pixiv.net/artworks/9 {LINK}")  # and not within one message either
+        await t.until(lambda: t.named("sendVideo"))
+    assert play(scenario, before=slow_pixiv) == ["@nasa-77-1.jpg"]
+
+
+def test_progress_is_shown_for_posts_with_several_files(play):
+    async def scenario(t):
+        t.say(LINK)
+        await t.reply("Local folder")
+        shown = [f["text"] for f in t.named("editMessageText")]
+        assert shown[:2] == ["⏳ Saving… 1 of 2", "⏳ Saving… 2 of 2"]
+        assert "✅" in shown[2] and len(shown) == 3
+    play(scenario)
+
+
+def test_no_count_for_a_single_file(play):
+    async def scenario(t):
+        t.say(LINK)
+        await t.reply("Local folder")
+        assert not any(" of " in f["text"] for f in t.named("editMessageText"))
+    play(scenario, media=(IMAGE,))
+
+
+def test_failed_progress_message_does_not_stop_saving(play):
+    async def scenario(t):
+        t.refuse.add("editMessageText")
+        t.say(LINK)
+        await t.until(lambda: t.named("sendVideo"))
+    assert play(scenario) == ["@nasa-77-1.jpg"]
