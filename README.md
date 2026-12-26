@@ -40,6 +40,8 @@ in `data/settings.json` and are kept.
 | `ft https://x.com/nasa/status/123` | Same: initials work, and so do small typos (`fatih trim`) |
 | `https://www.pixiv.net/artworks/153193811 ft` | Pixiv links work the same way |
 
+- The tag can also be its own message right before or after the link, which is how the iOS share
+  sheet sends it. Links without a tag wait two seconds for one.
 - If a tag is new or unclear, the bot asks with buttons. New tags can be created there.
 - A tag asks for a folder. If your settings only send to Telegram, a tagged post is also saved to
   Nextcloud, or to the local folder if Nextcloud is not set up.

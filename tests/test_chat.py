@@ -41,6 +41,7 @@ def play(tmp_path, monkeypatch):
             with path.open("wb") as file:
                 file.truncate((sizes or {}).get(item.position, 10))
 
+        monkeypatch.setattr(chat, "PAIR_SECONDS", 0.3, raising=False)
         monkeypatch.setattr(chat, "fetch_post", fetch_post)
         monkeypatch.setattr(chat, "downloader", lambda session: fetch)
 
@@ -216,3 +217,64 @@ def test_pixiv_post_with_a_tag(play):
         assert "https://www.pixiv.net/artworks/9" in album["media"]
         assert not any("vxtwitter" in f.get("text", "") for f in t.named("sendMessage"))
     assert play(scenario) == ["fatih terim/nasa - 9 - moon - 1.jpg", "fatih terim/nasa - 9 - moon - 2.mp4"]
+
+
+# The iOS share sheet sends the comment and the link as two messages.
+
+@pytest.mark.parametrize("parts", [("ft", LINK), (LINK, "ft")])
+def test_tag_in_a_separate_message(play, parts):
+    async def scenario(t):
+        t.say("/addtag fatih terim")
+        await t.reply("is ready")
+        for part in parts:
+            t.say(part)
+        await t.until(lambda: t.named("sendVideo"))
+        await asyncio.sleep(0.5)
+        assert len(t.named("sendVideo")) == 1
+        assert not any("Send me" in f["text"] for f in t.named("sendMessage"))
+    assert play(scenario) == ["fatih terim/@nasa-77-1.jpg", "fatih terim/@nasa-77-2.mp4"]
+
+
+@pytest.mark.parametrize("parts", [("brand new", LINK), (LINK, "brand new")])
+def test_unknown_tag_in_a_separate_message_asks_once(play, parts):
+    async def scenario(t):
+        for part in parts:
+            t.say(part)
+        await t.reply("brand new")
+        t.press(t.button("New tag"))
+        await t.until(lambda: t.named("sendVideo"))
+        await asyncio.sleep(0.5)
+        assert len([f for f in t.named("sendMessage") if "know the tag" in f["text"]]) == 1
+    assert play(scenario) == ["brand new/@nasa-77-1.jpg", "brand new/@nasa-77-2.mp4"]
+
+
+def test_separate_tag_beats_text_an_app_added_to_the_link(play):
+    async def scenario(t):
+        t.say("/addtag fatih terim")
+        await t.reply("is ready")
+        t.say(f"commission | LOWRISE #pixiv {LINK}")
+        t.say("ft")
+        await t.until(lambda: t.named("sendVideo"))
+        assert not any("know the tag" in f["text"] for f in t.named("sendMessage"))
+    assert play(scenario) == ["fatih terim/@nasa-77-1.jpg", "fatih terim/@nasa-77-2.mp4"]
+
+
+def test_messages_sent_at_different_times_are_not_joined(play):
+    async def scenario(t):  # both waited on the server while the bot was off
+        t.say("ft", date=1000)
+        t.say(LINK, date=1060)
+        await t.until(lambda: t.named("sendVideo"))
+        await t.reply("Send me")
+    assert play(scenario) == ["@nasa-77-1.jpg"]
+
+
+def test_one_comment_goes_with_one_link(play):
+    async def scenario(t):
+        t.say("/addtag fatih terim")
+        await t.reply("is ready")
+        t.say("ft")
+        t.say(LINK)
+        t.say("https://x.com/nasa/status/78")
+        await t.until(lambda: len(t.named("sendVideo")) == 2)
+        await asyncio.sleep(0.1)
+    assert play(scenario) == ["@nasa-78-1.jpg", "fatih terim/@nasa-77-1.jpg", "fatih terim/@nasa-77-2.mp4"]

@@ -14,6 +14,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton, Inli
 
 from .links import parse
 from .naming import safe_folder
+from .pairing import Pairing
 from .pipeline import NAMES, Report, downloader, save_post
 from .pixiv import AnimationsOff, NeedsLogin, PixivDown
 from .posts import PostNotFound
@@ -39,6 +40,7 @@ HELP = (
     "/addtag name: add a tag"
 )
 MODE_NAMES = {"quick": "Quick", "file": "File", "vxtwitter": "vxtwitter link", "fixupx": "d.fixupx link"}
+PAIR_SECONDS = 2  # how long a link waits for a tag sent as its own message, and the other way round
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +73,7 @@ class Chat:
         self.session, self.store, self.folders, self.limit = session, store, folders, limit
         self.waiting: dict[str, tuple[Message, list[tuple[str, str]], str, list[str]]] = {}
         self.slots = asyncio.Semaphore(2)
+        self.pairing = Pairing()
 
         self.router = router = Router()
         router.message.outer_middleware(OnlyAllowed(allowed))
@@ -95,16 +98,28 @@ class Chat:
 
     # Links
 
-    async def link(self, message: Message, bot: Bot) -> None:
+    @staticmethod
+    def read(message: Message) -> tuple[list[tuple[str, str]], str]:
+        """The posts a message links to, and the words that may be a tag."""
         posts, text = parse(message.text or message.caption or "")
         for entity in message.entities or message.caption_entities or []:
             if entity.url:
                 posts += [p for p in parse(entity.url)[0] if p not in posts]
+        return posts, "" if message.forward_origin else text  # forwarded words are someone else's
+
+    async def link(self, message: Message, bot: Bot) -> None:
+        posts, text = self.read(message)
+        if not (posts and text and match(text, self.store.tags).tag) and (posts or text):
+            other, ours = await self.pairing.meet(message, bool(posts), PAIR_SECONDS)
+            if not ours:
+                return
+            if other and posts:
+                text = self.read(other)[1]
+            elif other:
+                message, posts = other, self.read(other)[0]
         if not posts:
             await message.answer("Send me an X or Pixiv link, with a tag if you like. /help shows how.")
             return
-        if message.forward_origin:
-            text = ""  # someone else's words, not a tag
         if not text:
             await self.save(bot, message, posts, None)
             return

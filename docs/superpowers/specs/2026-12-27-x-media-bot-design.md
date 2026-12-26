@@ -30,6 +30,9 @@ Saving to several places and tags matter most.
 - Tag folders are inside the usual folder, unless `NEXTCLOUD_TAGS_FOLDER` says otherwise.
 - A tag asks for a folder. If a kind of media only goes to Telegram, a tagged post is
   also saved to Nextcloud, or to the local folder when Nextcloud is not set up.
+- A tag may arrive as its own message, before or after the link (iOS share sheet). A link without
+  a known tag, or text without a link, waits two seconds for the other half. Both must have been
+  sent within five seconds of each other.
 - Matching ignores case, accents and Turkish dotted/dotless i. Numbers must match exactly.
 - One failing destination never stops the others; the reply says what happened to each.
 - Files over Telegram's limit are answered with the direct link.
