@@ -68,6 +68,8 @@ Files are named like this:
   Private posts can't be saved.
 - Pixiv is read directly, without an account. Posts it only shows after signing in, such as
   age-restricted ones, can't be saved.
+- X and Pixiv each save two posts at a time, and the rest show “🕒 Waiting”. The queue is only kept in
+  memory: after a restart, send any unfinished links again.
 - Pixiv can be slow outside Japan. Its downloads never hold up X links, posts with several files
   show progress, and a stalled download continues where it stopped.
 - Pixiv animations become MP4s and follow the video settings. The converter, ffmpeg, more than

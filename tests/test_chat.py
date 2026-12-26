@@ -320,3 +320,34 @@ def test_failed_progress_message_does_not_stop_saving(play):
         t.say(LINK)
         await t.until(lambda: t.named("sendVideo"))
     assert play(scenario) == ["@nasa-77-1.jpg"]
+
+
+def statuses(t):
+    return sorted(f["text"] for f in t.named("sendMessage") if f["text"][0] in "⏳🕒")
+
+
+@pytest.mark.parametrize("together, saving", [(False, 2), (True, 1)])
+def test_posts_show_that_they_are_waiting(play, together, saving):
+    gate = asyncio.Event()
+
+    async def hold(name):
+        await gate.wait()
+
+    async def scenario(t):
+        links = [f"https://www.pixiv.net/artworks/{n}" for n in range(1, 6)]
+        for text in [" ".join(links)] if together else links:
+            t.say(text)
+        await t.until(lambda: len(statuses(t)) == 5)
+        assert statuses(t) == ["⏳ Saving…"] * saving + ["🕒 Waiting"] * (5 - saving)
+        gate.set()
+        await t.until(lambda: sum("✅" in f["text"] for f in t.named("editMessageText")) == 5)
+        assert sum(f["text"] == "⏳ Saving…" for f in t.named("editMessageText")) == 5 - saving
+    assert len(play(scenario, media=(IMAGE,), before=hold)) == 5
+
+
+def test_posts_are_saved_even_if_the_status_cannot_be_sent(play):
+    async def scenario(t):
+        t.refuse.add("sendMessage")
+        t.say(f"{LINK} https://x.com/nasa/status/78")
+        await t.until(lambda: len(t.named("sendVideo")) == 2)
+    assert play(scenario) == ["@nasa-77-1.jpg", "@nasa-78-1.jpg"]

@@ -51,4 +51,6 @@ Saving to several places and tags matter most.
 - Pixiv may send only 20-50 KB/s outside Japan. X and Pixiv each save two posts at a time, so
   Pixiv never holds up X; posts with several files show which one is being fetched; a download
   that gets no data for a minute continues where it stopped, up to three times.
+- Posts show “Waiting” until their turn. The queue is in memory only; losing it on a restart is
+  accepted.
 - Pixiv's files cannot be opened by direct link, so an oversized one is answered with the post's link.

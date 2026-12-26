@@ -44,6 +44,8 @@ HELP = (
 MODE_NAMES = {"quick": "Quick", "file": "File", "vxtwitter": "vxtwitter link", "fixupx": "d.fixupx link"}
 PAIR_SECONDS = 2  # how long a link waits for a tag sent as its own message, and the other way round
 PROGRESS_SECONDS = 3  # at least this long between updates of one status message
+SAVING = "⏳ Saving…"
+WAITING = "🕒 Waiting"
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +70,33 @@ class OnlyAllowed(BaseMiddleware):
             await event.answer("Almost there. Put this in the bot's .env file and restart it:\n"
                                f"<code>ALLOWED_USER_IDS={user.id}</code>")
         return None
+
+
+class Status:
+    """The one message that tells how a post is doing. Trouble with it never stops the saving."""
+
+    def __init__(self, message: Message):
+        self.message = message
+        self.sent: Message | None = None
+        self.counted = float("-inf")
+
+    async def show(self, text: str) -> None:
+        """Replace the text; without any, remove the message."""
+        try:
+            if not text:
+                if self.sent:
+                    await self.sent.delete()
+            elif self.sent:
+                await self.sent.edit_text(text, request_timeout=10)
+            else:
+                self.sent = await self.message.reply(text, request_timeout=10)
+        except TelegramAPIError as error:
+            log.warning("could not update the status message: %s", error)
+
+    async def progress(self, number: int, total: int) -> None:
+        if total > 1 and time.monotonic() - self.counted >= PROGRESS_SECONDS:
+            self.counted = time.monotonic()
+            await self.show(f"{SAVING} {number} of {total}")
 
 
 class Chat:
@@ -169,36 +198,34 @@ class Chat:
 
     async def save_from(self, site: str, bot: Bot, message: Message, posts: list[tuple[str, str]],
                         tag: str | None) -> None:
-        for post_id in [number for where, number in posts if where == site]:
-            status = await message.reply("⏳ Saving…")
-            try:
-                async with self.slots[site]:
-                    text = await self.save_one(bot, message, site, post_id, tag, self.progress_on(status))
-            except Exception:
-                log.exception("saving %s %s failed", site, post_id)
-                text = "⚠️ Something went wrong. The bot's log has the details."
-            try:
-                if text:
-                    await status.edit_text(text)
-                else:
-                    await status.delete()
-            except TelegramAPIError as error:
-                log.warning("could not update the status message: %s", error)
-
-    @staticmethod
-    def progress_on(status: Message):
-        shown = float("-inf")
-
-        async def progress(number: int, total: int) -> None:
-            nonlocal shown
-            if total == 1 or time.monotonic() - shown < PROGRESS_SECONDS:
-                return
-            shown = time.monotonic()
-            try:
-                await status.edit_text(f"⏳ Saving… {number} of {total}", request_timeout=10)
-            except TelegramAPIError as error:
-                log.warning("could not show progress: %s", error)
-        return progress
+        """Save one message's posts from one site, one after another."""
+        numbers = [number for where, number in posts if where == site]
+        if not numbers:
+            return
+        slot = self.slots[site]
+        holding = not slot.locked()
+        if holding:
+            await slot.acquire()  # free, so this does not wait
+        try:
+            queue = [(number, Status(message)) for number in numbers]
+            for n, (_, status) in enumerate(queue):
+                await status.show(SAVING if holding and n == 0 else WAITING)
+            for number, status in queue:
+                if not holding:
+                    await slot.acquire()
+                    holding = True
+                    await status.show(SAVING)
+                try:
+                    text = await self.save_one(bot, message, site, number, tag, status.progress)
+                except Exception:
+                    log.exception("saving %s %s failed", site, number)
+                    text = "⚠️ Something went wrong. The bot's log has the details."
+                slot.release()
+                holding = False
+                await status.show(text)
+        finally:
+            if holding:
+                slot.release()
 
     async def save_one(self, bot: Bot, message: Message, site: str, post_id: str, tag: str | None,
                        progress) -> str:
