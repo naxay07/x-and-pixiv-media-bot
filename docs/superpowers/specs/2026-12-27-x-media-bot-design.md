@@ -35,5 +35,14 @@ Saving to several places and tags matter most.
 - Files over Telegram's limit are answered with the direct link.
 - Media is only fetched from `twimg.com`, whatever a relay returns.
 
-## Later
-Pixiv: `relay.py` returns a site-neutral `Post`; a Pixiv source would return the same.
+## Pixiv (added 2026-12-27)
+- File name `{artist} - {post number} - {title}`, for example `LOWRISE - 153193811 - commission`.
+  Posts with several pages get ` - 1`, ` - 2`... at the end. Long names are shortened to fit.
+- Read straight from Pixiv without an account. Posts Pixiv only shows after signing in
+  (age-restricted ones) are reported, not saved.
+- Animations (ugoira) are zips of frames. They become MP4 with ffmpeg, keeping each frame's
+  timing, and follow the video settings.
+- `ANIMATIONS=false` builds the image without ffmpeg; the bot then says animations are off.
+- Pixiv shares the destinations, tags and folders with X. The vxtwitter and d.fixupx choices
+  only exist for X, so Pixiv animations are sent quick instead.
+- Pixiv's files cannot be opened by direct link, so an oversized one is answered with the post's link.

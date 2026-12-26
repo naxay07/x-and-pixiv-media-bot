@@ -9,12 +9,14 @@ from tempfile import TemporaryDirectory
 import aiohttp
 
 from .destinations import SaveError
-from .naming import file_name
-from .relay import HEADERS, Media, Post
+from .posts import Media, Post
 from .settings import LINK_MODES, Store
+from .ugoira import to_mp4
 
 NAMES = {"nextcloud": "Nextcloud", "telegram": "Telegram", "local": "Local folder"}
 FOLDERS = ("nextcloud", "local")
+HEADERS = {"User-Agent": "x-media-bot/1.0"}
+TYPES = ("image/", "video/", "application/zip")
 
 log = logging.getLogger(__name__)
 
@@ -42,13 +44,25 @@ class Report:
 
 def downloader(session: aiohttp.ClientSession):
     async def fetch(media: Media, path: Path, max_bytes: int | None = None) -> None:
+        if not media.frames:
+            await download(media, path, max_bytes)
+            return
+        archive = path.with_name("frames.zip")
+        await download(media, archive)
+        try:
+            await to_mp4(archive, media.frames, path)
+        finally:
+            archive.unlink()
+
+    async def download(media: Media, path: Path, max_bytes: int | None = None) -> None:
+        headers = HEADERS | ({"Referer": media.referer} if media.referer else {})
         problem = "no address"
         for url in media.urls:
             timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
             try:
-                async with session.get(url, headers=HEADERS, timeout=timeout, allow_redirects=False) as reply:
-                    if reply.status != 200 or not reply.content_type.startswith(("image/", "video/")):
-                        problem = f"X answered {reply.status} ({reply.content_type})"
+                async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as reply:
+                    if reply.status != 200 or not reply.content_type.startswith(TYPES):
+                        problem = f"the site answered {reply.status} ({reply.content_type})"
                         continue
                     if max_bytes and (reply.content_length or 0) > max_bytes:
                         raise TooBig
@@ -61,7 +75,7 @@ def downloader(session: aiohttp.ClientSession):
                             file.write(chunk)
                     if size:
                         return
-                    problem = "X sent an empty file"
+                    problem = "the site sent an empty file"
             except (aiohttp.ClientError, TimeoutError) as error:
                 problem = repr(error)
         raise SaveError(f"download failed: {problem}")
@@ -70,14 +84,16 @@ def downloader(session: aiohttp.ClientSession):
 
 def link_for(post: Post, media: Media, mode: str) -> str:
     if mode == "vxtwitter":
-        return f"https://vxtwitter.com/{post.handle}/status/{post.id}"
+        return f"https://vxtwitter.com/{post.author}/status/{post.id}"
     number = f"/video/{media.position}" if len(post.media) > 1 else ""
-    return f"https://d.fixupx.com/{post.handle}/status/{post.id}{number}"
+    return f"https://d.fixupx.com/{post.author}/status/{post.id}{number}"
 
 
 async def save_post(post: Post, tag: str | None, store: Store, folders: dict, telegram, fetch) -> Report:
     report = Report()
     modes = {kind: store.mode(kind) for kind in ("image", "video")}
+    if post.site != "x" and modes["video"] in LINK_MODES:
+        modes["video"] = "quick"  # those services only know X
     queue: list[Item] = []
     links: list[str] = []
     too_big: list[str] = []
@@ -96,12 +112,12 @@ async def save_post(post: Post, tag: str | None, store: Store, folders: dict, te
             if not targets:
                 continue
 
-            name = file_name(post.handle, post.id, media.position, len(post.media), media.ext)
+            name = post.file_name(media)
             item = Item(media, name, Path(temp) / name)
             try:
                 await fetch(media, item.path, telegram.limit if targets == {"telegram"} else None)
             except TooBig:
-                too_big.append(media.urls[0])
+                too_big.append(media.urls[0] if post.site == "x" else post.url)
                 continue
             except (SaveError, OSError) as error:
                 report.error(f"{name}: {error}")
@@ -117,7 +133,7 @@ async def save_post(post: Post, tag: str | None, store: Store, folders: dict, te
             if "telegram" not in targets:
                 item.path.unlink(missing_ok=True)
             elif item.path.stat().st_size > telegram.limit:
-                too_big.append(media.urls[0])
+                too_big.append(media.urls[0] if post.site == "x" else post.url)
             else:
                 queue.append(item)
 
@@ -127,8 +143,8 @@ async def save_post(post: Post, tag: str | None, store: Store, folders: dict, te
                 report.saved["telegram", ""] += len(queue)
             for link in dict.fromkeys(links):
                 await telegram.send_link(link)
-            for link in too_big:
-                report.error("Too big for Telegram, so here is the direct link.")
+            for link in dict.fromkeys(too_big):
+                report.error("Too big for Telegram, so here is the link.")
                 await telegram.send_link(link, preview=False)
         except SaveError as error:
             report.error(f"Telegram {error}.")

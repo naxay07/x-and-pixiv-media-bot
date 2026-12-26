@@ -1,12 +1,15 @@
-# X media bot
+<p align="center"><img src="assets/icon.svg" alt="" width="128"></p>
 
-Send a Telegram bot an X link and it saves the post's images and videos in full resolution to
-Nextcloud, back to the chat, to a local folder, or any mix of those. Images and videos have
-separate settings. Add a tag to the message and the files go to that tag's folder.
+<h1 align="center">X and Pixiv media bot</h1>
+
+Send this Telegram bot an X or Pixiv link and it saves the post's images and videos in full
+resolution to Nextcloud, back to the chat, to a local folder, or any mix of those. Images and videos
+have separate settings. Add a tag to the message and the files go to that tag's folder.
 
 ## Set up
 
-1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
+1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token. For the profile photo, send
+   BotFather `/setuserpic` and [assets/icon.png](assets/icon.png).
 2. In Nextcloud, create an app password: Settings > Security > Devices & sessions.
 3. On the server, in this folder:
 
@@ -25,6 +28,9 @@ root) and use `podman-compose` instead of `docker compose`.
 
 `docker compose logs bot` shows what is wrong if it does not start.
 
+To update later, run `git pull` and then `docker compose up -d --build`. Your tags and settings are
+in `data/settings.json` and are kept.
+
 ## Use
 
 | You send | What happens |
@@ -32,26 +38,38 @@ root) and use `podman-compose` instead of `docker compose`.
 | `https://x.com/nasa/status/123` | Saved to the usual places |
 | `https://x.com/nasa/status/123 fatih terim` | Saved to the `fatih terim` folder |
 | `ft https://x.com/nasa/status/123` | Same: initials work, and so do small typos (`fatih trim`) |
+| `https://www.pixiv.net/artworks/153193811 ft` | Pixiv links work the same way |
 
 - If a tag is new or unclear, the bot asks with buttons. New tags can be created there.
 - A tag asks for a folder. If your settings only send to Telegram, a tagged post is also saved to
   Nextcloud, or to the local folder if Nextcloud is not set up.
-- Files are named `@handle-postnumber.jpg`. Posts with several files get `-1`, `-2` and so on.
-- If a post has no media but quotes one that does, the quoted post's media is saved.
+- If an X post has no media but quotes one that does, the quoted post's media is saved.
+
+Files are named like this:
+
+| | One file | Several files |
+|---|---|---|
+| X | `@nasa-123.jpg` | `@nasa-123-1.jpg`, `@nasa-123-2.jpg` |
+| Pixiv | `LOWRISE - 153193811 - commission.png` | `LOWRISE - 153193811 - commission - 1.png` |
 
 `/settings` has buttons for where images and videos go, and how Telegram copies are sent:
 
-- **Quick:** compressed by Telegram, plays in the chat.
-- **File:** the untouched original.
-- **vxtwitter link** or **d.fixupx link** (videos only): a link instead of an upload.
+- **Quick:** compressed by Telegram, shows and plays in the chat.
+- **File:** the file as saved, without Telegram's compression.
+- **vxtwitter link** or **d.fixupx link** (X videos only): a link instead of an upload.
 
 `/tags` lists and removes tags, `/addtag name` adds one. Removing a tag keeps its files.
 
 ## Good to know
 
-- Posts are looked up through FxTwitter, or VxTwitter if that fails. They see which posts you save.
+- X posts are looked up through FxTwitter, or VxTwitter if that fails. They see which posts you save.
   Private posts can't be saved.
-- Telegram takes at most 50 MB per file from bots. For anything larger you get the direct link.
+- Pixiv is read directly, without an account. Posts it only shows after signing in, such as
+  age-restricted ones, can't be saved.
+- Pixiv animations become MP4s and follow the video settings. The converter, ffmpeg, more than
+  doubles the size of the image. To leave it out, set `ANIMATIONS=false` in `.env` and rebuild with
+  `docker compose up -d --build`. Still images are unaffected.
+- Telegram takes at most 50 MB per file from bots. For anything larger you get a link.
   Nextcloud and the local folder have no such limit. Running your own
   [Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) and setting
   `TELEGRAM_API_URL` raises it to 2000 MB.
@@ -65,5 +83,5 @@ The bot runs as `PUID:PGID` from `.env` (1000 by default). That user must own `d
 ## Tests
 
 ```bash
-podman run --rm -v .:/src:ro -w /src -e PYTHONDONTWRITEBYTECODE=1 docker.io/library/python:3.14-alpine sh -c "pip install -q -r requirements.txt pytest && pytest -q -p no:cacheprovider tests"
+podman run --rm -v .:/src:ro -w /src -e PYTHONDONTWRITEBYTECODE=1 docker.io/library/python:3.14-alpine sh -c "pip install -q -r requirements.txt pytest && apk add -q ffmpeg && pytest -q -p no:cacheprovider tests"
 ```

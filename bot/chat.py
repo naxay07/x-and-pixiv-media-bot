@@ -15,8 +15,11 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton, Inli
 from .links import parse
 from .naming import safe_folder
 from .pipeline import NAMES, Report, downloader, save_post
-from .relay import PostNotFound, RelayDown, fetch_post
+from .pixiv import AnimationsOff, NeedsLogin, PixivDown
+from .posts import PostNotFound
+from .relay import RelayDown
 from .settings import DESTINATIONS, MODES, Store
+from .sources import fetch_post
 from .tags import key, match
 from .telegram_out import TelegramChat
 
@@ -27,7 +30,7 @@ COMMANDS = [
     BotCommand(command="help", description="How this works"),
 ]
 HELP = (
-    "Send me an X link and I'll save its images and videos.\n\n"
+    "Send me an X or Pixiv link and I'll save its images and videos.\n\n"
     "Add a tag to pick the folder, for example:\n"
     "<code>https://x.com/nasa/status/123 fatih terim</code>\n"
     "Small typos and initials (<code>ft</code>) work too.\n\n"
@@ -66,7 +69,7 @@ class Chat:
     def __init__(self, session: aiohttp.ClientSession, store: Store, folders: dict, limit: int,
                  allowed: frozenset[int]):
         self.session, self.store, self.folders, self.limit = session, store, folders, limit
-        self.waiting: dict[str, tuple[Message, list[str], str, list[str]]] = {}
+        self.waiting: dict[str, tuple[Message, list[tuple[str, str]], str, list[str]]] = {}
         self.slots = asyncio.Semaphore(2)
 
         self.router = router = Router()
@@ -93,27 +96,27 @@ class Chat:
     # Links
 
     async def link(self, message: Message, bot: Bot) -> None:
-        ids, text = parse(message.text or message.caption or "")
+        posts, text = parse(message.text or message.caption or "")
         for entity in message.entities or message.caption_entities or []:
             if entity.url:
-                ids += [i for i in parse(entity.url)[0] if i not in ids]
-        if not ids:
-            await message.answer("Send me an X link, with a tag if you like. /help shows how.")
+                posts += [p for p in parse(entity.url)[0] if p not in posts]
+        if not posts:
+            await message.answer("Send me an X or Pixiv link, with a tag if you like. /help shows how.")
             return
         if message.forward_origin:
             text = ""  # someone else's words, not a tag
         if not text:
-            await self.save(bot, message, ids, None)
+            await self.save(bot, message, posts, None)
             return
         found = match(text, self.store.tags)
         if found.tag:
-            await self.save(bot, message, ids, found.tag)
+            await self.save(bot, message, posts, found.tag)
             return
-        await self.ask_tag(message, ids, text, found.suggestions[:4])
+        await self.ask_tag(message, posts, text, found.suggestions[:4])
 
-    async def ask_tag(self, message: Message, ids: list[str], text: str, suggestions: list[str]) -> None:
+    async def ask_tag(self, message: Message, posts: list[tuple[str, str]], text: str, suggestions: list[str]) -> None:
         token = secrets.token_hex(4)
-        self.waiting[token] = (message, ids, text, suggestions)
+        self.waiting[token] = (message, posts, text, suggestions)
         while len(self.waiting) > 100:
             del self.waiting[next(iter(self.waiting))]
         rows = [[button(f"🏷 {tag}", f"ask:{token}:{n}")] for n, tag in enumerate(suggestions)]
@@ -131,7 +134,7 @@ class Chat:
         if not waiting:
             await query.message.edit_text("This question has expired. Please send the link again.")
             return
-        message, ids, text, suggestions = waiting
+        message, posts, text, suggestions = waiting
         if choice == "cancel":
             await query.message.edit_text("Cancelled.")
             return
@@ -140,16 +143,16 @@ class Chat:
         else:
             tag = None if choice == "usual" else suggestions[int(choice)]
         await query.message.edit_text(f"🏷 {escape(tag)}" if tag else "Usual folder")
-        await self.save(bot, message, ids, tag)
+        await self.save(bot, message, posts, tag)
 
-    async def save(self, bot: Bot, message: Message, ids: list[str], tag: str | None) -> None:
-        for status_id in ids:
+    async def save(self, bot: Bot, message: Message, posts: list[tuple[str, str]], tag: str | None) -> None:
+        for site, post_id in posts:
             status = await message.reply("⏳ Saving…")
             try:
                 async with self.slots:
-                    text = await self.save_one(bot, message, status_id, tag)
+                    text = await self.save_one(bot, message, site, post_id, tag)
             except Exception:
-                log.exception("saving %s failed", status_id)
+                log.exception("saving %s %s failed", site, post_id)
                 text = "⚠️ Something went wrong. The bot's log has the details."
             try:
                 if text:
@@ -159,14 +162,20 @@ class Chat:
             except TelegramAPIError as error:
                 log.warning("could not update the status message: %s", error)
 
-    async def save_one(self, bot: Bot, message: Message, status_id: str, tag: str | None) -> str:
+    async def save_one(self, bot: Bot, message: Message, site: str, post_id: str, tag: str | None) -> str:
         """Save one post and return what to tell the user; empty if the files speak for themselves."""
         try:
-            post = await fetch_post(self.session, status_id)
+            post = await fetch_post(self.session, site, post_id)
         except PostNotFound:
             return "⚠️ I can't find this post. It may be deleted or private."
         except RelayDown:
             return "⚠️ FxTwitter and VxTwitter are both not answering. Please try again later."
+        except PixivDown:
+            return "⚠️ Pixiv is not answering as expected. Please try again later."
+        except AnimationsOff:
+            return "⚠️ This is a Pixiv animation, and animations are turned off on the server."
+        except NeedsLogin:
+            return "⚠️ Pixiv only shows this post after signing in, so I can't save it."
         if not post.media:
             return "This post has no images or videos."
         telegram = TelegramChat(bot, message.chat.id, message.message_id, self.limit)

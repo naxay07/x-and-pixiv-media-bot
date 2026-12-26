@@ -11,7 +11,7 @@ from aiogram.types import (FSInputFile, InputMediaDocument, InputMediaPhoto, Inp
 
 from .destinations import SaveError
 from .pipeline import Item
-from .relay import Post
+from .posts import Post
 
 MB = 1024 * 1024
 PHOTO_LIMIT = 10 * MB
@@ -64,7 +64,7 @@ class TelegramChat:
         return batches
 
     async def send_files(self, post: Post, items: list[Item], modes: dict[str, str]) -> None:
-        caption = f'<a href="https://x.com/{post.handle}/status/{post.id}">@{escape(post.handle)}</a>'
+        caption = f'<a href="{post.url}">{escape(post.label)}</a>'
         shapes = {item.name: shape(item, modes[item.media.kind]) for item in items}
         visual = [i for i in items if shapes[i.name] in ("photo", "video")]
         documents = [i for i in items if shapes[i.name] == "document"]

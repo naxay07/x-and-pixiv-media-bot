@@ -10,7 +10,8 @@ from bot import relay
 from bot.config import NextcloudConfig
 from bot.destinations import LocalFolder, Nextcloud, SaveError
 from bot.pipeline import TooBig, save_post
-from bot.relay import Media, Post, PostNotFound, RelayDown, fetch_post, parse_fx, parse_vx
+from bot.posts import Media, Post, PostNotFound
+from bot.relay import RelayDown, fetch_post, parse_fx, parse_vx
 from bot.settings import Store
 
 V = "https://video.twimg.com/ext_tw_video/1/pu/vid"
@@ -31,7 +32,7 @@ VX = {"tweetID": "77", "user_screen_name": "nasa", "media_extended": [
 
 def test_parse_fx():
     post = parse_fx(FX)
-    assert (post.handle, post.id) == ("nasa", "77")
+    assert (post.author, post.id) == ("nasa", "77")
     photo, video, gif = post.media
     assert photo.kind == "image" and photo.ext == "jpg"
     assert photo.urls[0] == "https://pbs.twimg.com/media/AAA.jpg?name=orig"
@@ -49,9 +50,9 @@ def test_parse_vx():
 def test_quoted_media_is_used_when_the_post_has_none():
     quote = FX["tweet"]
     post = parse_fx({"code": 200, "tweet": {"id": "88", "author": {"screen_name": "me"}, "quote": quote}})
-    assert (post.handle, post.id) == ("nasa", "77")
+    assert (post.author, post.id) == ("nasa", "77")
     post = parse_vx({"tweetID": "88", "user_screen_name": "me", "media_extended": [], "qrt": VX})
-    assert (post.handle, post.id) == ("nasa", "77")
+    assert (post.author, post.id) == ("nasa", "77")
 
 
 @pytest.mark.parametrize("url", ["https://evil.example/a.jpg", "http://pbs.twimg.com/a.jpg",
@@ -260,3 +261,9 @@ def test_video_link_and_nextcloud_together(tmp_path):
 def test_too_big_for_telegram_gives_the_direct_link(tmp_path):
     _, telegram, _, _ = save(tmp_path, {"nextcloud"}, {"telegram"}, sizes={2: 101})
     assert telegram.links == ["https://video.twimg.com/2"] and not telegram.files
+
+
+def test_too_big_pixiv_file_gives_the_post_link(tmp_path):
+    post = Post("a", "5", [Media("image", ("https://i.pximg.net/1",), "png", 1)], "pixiv", "t")
+    _, telegram, _, _ = save(tmp_path, {"telegram"}, {"telegram"}, post=post, sizes={1: 101})
+    assert telegram.links == ["https://www.pixiv.net/artworks/5"]

@@ -1,6 +1,9 @@
 services:
   bot:
-    build: .
+    build:
+      context: .
+      args:
+        ANIMATIONS: ${ANIMATIONS:-true}
     image: x-media-bot
     restart: unless-stopped
     env_file: .env

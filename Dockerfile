@@ -1,5 +1,13 @@
 FROM docker.io/library/python:3.14-alpine
 
+# Pixiv animations are converted with ffmpeg, which makes up more than half of the image.
+ARG ANIMATIONS=true
+RUN case "$ANIMATIONS" in \
+      true) apk add --no-cache ffmpeg ;; \
+      false) ;; \
+      *) echo "ANIMATIONS must be true or false, not '$ANIMATIONS'" >&2; exit 1 ;; \
+    esac
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt

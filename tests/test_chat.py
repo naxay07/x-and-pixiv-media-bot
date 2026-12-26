@@ -8,7 +8,7 @@ from aiohttp import web
 from bot import chat
 from bot.__main__ import run
 from bot.config import Config
-from bot.relay import Media, Post, PostNotFound
+from bot.posts import Media, Post, PostNotFound
 from fake_telegram import FakeTelegram
 
 IMAGE = Media("image", ("https://pbs.twimg.com/1",), "jpg", 1)
@@ -32,10 +32,10 @@ class Bot(FakeTelegram):
 @pytest.fixture
 def play(tmp_path, monkeypatch):
     def go(scenario, media=(IMAGE, VIDEO), sizes=None, **env):
-        async def fetch_post(session, status_id):
+        async def fetch_post(session, site, status_id):
             if status_id == "404":
                 raise PostNotFound
-            return Post("nasa", status_id, list(media))
+            return Post("nasa", status_id, list(media), site, "moon")
 
         async def fetch(item, path, max_bytes=None):
             with path.open("wb") as file:
@@ -200,3 +200,19 @@ def test_tags_can_be_added_and_removed(play):
         t.press(t.button("Remove"))
         await t.reply("no tags yet")
     play(scenario)
+
+
+def test_pixiv_post_with_a_tag(play):
+    async def scenario(t):
+        t.say("/addtag fatih terim")
+        await t.reply("is ready")
+        t.press("to:image:telegram")
+        t.press("mode:video:vxtwitter")
+        await t.until(lambda: len(t.named("editMessageReplyMarkup")) == 2)
+        t.say("https://www.pixiv.net/artworks/9 ft")
+        await t.until(lambda: t.named("sendMediaGroup"))
+        [album] = t.named("sendMediaGroup")
+        assert ("nasa - 9 - moon - 1.jpg", 10) in album.values()
+        assert "https://www.pixiv.net/artworks/9" in album["media"]
+        assert not any("vxtwitter" in f.get("text", "") for f in t.named("sendMessage"))
+    assert play(scenario) == ["fatih terim/nasa - 9 - moon - 1.jpg", "fatih terim/nasa - 9 - moon - 2.mp4"]

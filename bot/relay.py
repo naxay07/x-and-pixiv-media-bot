@@ -3,10 +3,11 @@
 import json
 import logging
 import re
-from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
+
+from .posts import Media, Post, PostNotFound
 
 FX_URL = "https://api.fxtwitter.com/i/status/{}"
 VX_URL = "https://api.vxtwitter.com/Twitter/status/{}"
@@ -16,31 +17,8 @@ EXTENSIONS = {"jpg", "jpeg", "png", "webp", "gif", "mp4"}
 log = logging.getLogger(__name__)
 
 
-class PostNotFound(Exception):
-    pass
-
-
 class RelayDown(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class Media:
-    kind: str  # "image" or "video"
-    urls: tuple[str, ...]  # best first
-    ext: str
-    position: int  # place in the post, from 1
-    gif: bool = False
-    width: int | None = None
-    height: int | None = None
-    duration: int | None = None
-
-
-@dataclass
-class Post:
-    handle: str
-    id: str
-    media: list[Media] = field(default_factory=list)
 
 
 def _checked(url: str) -> str:
